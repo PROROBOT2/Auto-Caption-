@@ -8,6 +8,7 @@ import re
 import logging
 import html
 import time
+import unicodedata
 from collections import OrderedDict
 
 from telegram import (
@@ -938,6 +939,62 @@ def apply_link_guard(text):
 
 
 # ============================================================
+# UNICODE / STYLIZED FONT-AWARE REPLACEMENT
+# ============================================================
+
+def _normalize_for_replacement(value):
+    """Normalize common Unicode fancy-font letters to searchable text."""
+    normalized = []
+    source_spans = []
+
+    for index, char in enumerate(value):
+        # NFKD converts many mathematical bold/italic/script/fraktur
+        # Unicode characters into their ordinary Latin equivalents.
+        expanded = unicodedata.normalize("NFKD", char).casefold()
+
+        for item in expanded:
+            # Ignore combining accents and invisible formatting characters.
+            if unicodedata.category(item) in ("Mn", "Me", "Cf"):
+                continue
+            normalized.append(item)
+            source_spans.append((index, index + 1))
+
+    return "".join(normalized), source_spans
+
+
+def replace_stylized_text(text, old_text, new_text):
+    """Replace plain or Unicode-stylized versions of old_text."""
+    if not text or not old_text:
+        return text
+
+    searchable, source_spans = _normalize_for_replacement(text)
+    target, _ = _normalize_for_replacement(old_text)
+
+    if not searchable or not target:
+        return text
+
+    matches = []
+    cursor = 0
+
+    while True:
+        found = searchable.find(target, cursor)
+        if found < 0:
+            break
+
+        last = found + len(target) - 1
+        original_start = source_spans[found][0]
+        original_end = source_spans[last][1]
+        matches.append((original_start, original_end))
+        cursor = found + len(target)
+
+    # Replace from right to left so earlier source offsets stay valid.
+    for start, end in reversed(matches):
+        text = text[:start] + new_text + text[end:]
+
+    return text
+
+
+# ============================================================
 # CAPTION TRANSFORM
 # ============================================================
 
@@ -1007,12 +1064,10 @@ def transform_caption(
         if not old_text:
             continue
 
-        final_text = re.sub(
-            re.escape(old_text),
-            lambda _m,
-            replacement=new_text: replacement,
+        final_text = replace_stylized_text(
             final_text,
-            flags=re.IGNORECASE,
+            old_text,
+            new_text,
         )
 
     # --------------------------------------------------------
